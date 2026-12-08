@@ -405,8 +405,12 @@
       headers: { apikey: SERVER.key, Authorization: 'Bearer ' + SERVER.key, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
       body: JSON.stringify(body)
     });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
     const t = await r.text();
+    if (!r.ok) {
+      let m = 'HTTP ' + r.status;
+      try { const j = JSON.parse(t); if (j && j.message) m = j.message; } catch (e) { /* мәтін емес */ }
+      throw new Error(m);
+    }
     return t ? JSON.parse(t) : null;
   }
   // ═══════════════ Прогресті серверде сақтау ═══════════════
@@ -480,7 +484,7 @@
   }
   async function svSend() {
     svKeepText();
-    const row = { kind: SV.kind, cls: SV.cls, lesson: SV.lesson || null, score: SV.score == null ? null : SV.score, stages: SV.stages ? { total: SV.total, by_stage: SV.stages } : null, answers: SV.a };
+    const row = { kind: SV.kind, cls: SV.cls, school_id: me.school_id || null, lesson: SV.lesson || null, score: SV.score == null ? null : SV.score, stages: SV.stages ? { total: SV.total, by_stage: SV.stages } : null, answers: SV.a };
     if (me.demo) store.set('survey.cls', SV.cls);
     svDone('sent');
     try { await api('survey', row); toast('Рахмет! Жауабың жіберілді.'); } catch (e) {
@@ -493,14 +497,17 @@
   // Мұғалім логинімен кіргенде: сынып оқушыларының прогресі (өз сыныбы немесе admin — барлығы).
   let TR = null;
   let TS = null; // сауалнама жауаптары
-  const TF = { tab: 'pupils', cls: '', per: 'all', sort: '', dir: 1 };
+  const TF = { tab: 'pupils', cls: '', school: '', per: 'all', sort: '', dir: 1 };
+  let AD = null;    // логиндер мен мектептер (mq_admin_data)
+  let MADE = null;  // жаңа жасалған логиндер (басып шығару үшін)
   // Бағандар: [кілт, атауы, сұрыптау мәні]. Мәтін — А→Я, сандар — үлкенінен бастап.
   const TCOLS = [['name', 'Оқушы', (r) => r.name], ['cls', 'Сынып', (r) => r.cls], ['les', 'Сабақ', (r) => r.les], ['prov', 'Мақал', (r) => r.prov],
     ['xp', 'Ұпай', (r) => r.xp], ['lv', 'Деңгей', (r) => r.lvl], ['ex', 'Емтихандар (ең жақсы)', (r) => r.exSum], ['last', 'Соңғы белсенділік', (r) => (r.started && r.last ? r.last.getTime() : 0)]];
   const TPER = [['all', 'Барлық уақыт'], ['today', 'Бүгін'], ['week', 'Соңғы 7 күн'], ['month', 'Осы ай']];
   function teacherStart(acc) {
-    me = { teacher: true, login: acc.login, name: acc.name, cls: acc.cls || null, token: acc.token };
-    U = null; store.set('session', me); TF.cls = me.cls || '';
+    me = { teacher: true, login: acc.login, name: acc.name, cls: acc.cls || null, token: acc.token,
+      role: acc.role || (acc.cls ? 'class' : 'admin'), school_id: acc.school_id || null, school: acc.school || '' };
+    U = null; AD = null; store.set('session', me); TF.cls = me.cls || ''; TF.school = me.role === 'admin' ? '' : String(me.school_id || '');
     document.body.classList.add('playing', 'teacher'); tabsEl.hidden = true;
     teacherLoad();
   }
@@ -522,14 +529,14 @@
     return true;
   }
   function trRows() {
-    const rows = TR.filter((p) => !TF.cls || p.cls === TF.cls).map((p) => {
+    const rows = TR.filter((p) => (!TF.school || String(p.school_id) === TF.school) && (!TF.cls || p.cls === TF.cls)).map((p) => {
       const d = p.data || {}, log = d.log || {};
       let les = 0, prov = 0, xp = 0;
       if (TF.per === 'all') { les = Object.keys(d.days || {}).length; prov = les * 7; xp = d.xp || 0; }
       else Object.keys(log).filter(inPer).forEach((k) => { les += log[k].les || 0; prov += log[k].prov || 0; xp += log[k].xp || 0; });
       const ex = Object.keys(d.exams || {}).sort((a, b) => a - b).map((w) => (+w + 1) + '-апта: ' + d.exams[w].best + '%');
       const exSum = Object.keys(d.exams || {}).reduce((a, w) => a + (d.exams[w].best || 0), 0);
-      return { name: p.name, login: p.login, cls: p.cls, les: les, prov: prov, xp: xp, lv: p.data ? level(d.xp || 0).name : '—', lvl: p.data ? d.xp || 0 : -1, ex: ex.join(', '), exSum: exSum, last: p.updated ? new Date(p.updated) : null, started: !!p.data };
+      return { name: p.name, login: p.login, cls: p.cls, school: p.school || '', les: les, prov: prov, xp: xp, lv: p.data ? level(d.xp || 0).name : '—', lvl: p.data ? d.xp || 0 : -1, ex: ex.join(', '), exSum: exSum, last: p.updated ? new Date(p.updated) : null, started: !!p.data };
     });
     const col = TCOLS.find((c) => c[0] === TF.sort);
     if (!col) return rows.sort((a, b) => a.cls.localeCompare(b.cls) || b.xp - a.xp || a.name.localeCompare(b.name, 'kk'));
@@ -540,16 +547,26 @@
     });
   }
   const tfmt = (dt) => (dt ? pad(dt.getDate()) + '.' + pad(dt.getMonth() + 1) + ' ' + pad(dt.getHours()) + ':' + pad(dt.getMinutes()) : '—');
+  // Мектептер тізімі (нәтижелерден және логиндер деректерінен)
+  function schoolList() {
+    const m = new Map();
+    (TR || []).forEach((p) => { if (p.school_id) m.set(String(p.school_id), p.school || ''); });
+    ((AD && AD.schools) || []).forEach((x) => m.set(String(x.id), x.name));
+    return Array.from(m, ([id, name]) => ({ id: id, name: name })).sort((a, b) => a.name.localeCompare(b.name, 'kk'));
+  }
+  const manySchools = () => me && me.role === 'admin' && schoolList().length > 1;
+  const canManage = () => me && (me.role === 'admin' || me.role === 'school');
   function teacherView() {
-    const rows = trRows(), classes = Array.from(new Set(TR.map((p) => p.cls))).sort();
+    if (TF.tab === 'logins' || TF.tab === 'manage') return adminView();
+    const rows = trRows(), classes = Array.from(new Set(TR.filter((p) => !TF.school || String(p.school_id) === TF.school).map((p) => p.cls))).sort();
     const started = rows.filter((r) => r.started).length, active = rows.filter((r) => r.les > 0).length;
     const avg = rows.length ? (rows.reduce((a, r) => a + r.les, 0) / rows.length).toFixed(1) : 0;
     const perName = TPER.find((p) => p[0] === TF.per)[1].toLowerCase();
     const chip = (k, v, label) => `<button type="button" class="opt sv${TF[k] === v ? ' on' : ''}" data-act="tr-f" data-k="${k}" data-v="${esc(v)}">${esc(label)}</button>`;
     app.innerHTML = `<div class="tview">
-      <header class="thead"><div><small>Мұғалім беті · ${esc(APP_NAME)}</small><h2>${esc(me.name)}</h2></div><button class="btn sm" data-act="tr-reload">Жаңарту</button><button class="btn sm" data-act="logout">Шығу</button></header>
-      <div class="ttabs">${[['pupils', 'Оқушылар'], ['survey', 'Сауалнама']].map((t) => `<button type="button" class="${TF.tab === t[0] ? 'on' : ''}" data-act="tr-f" data-k="tab" data-v="${t[0]}">${t[1]}</button>`).join('')}</div>
-      ${me.cls ? '' : `<div class="svopts">${chip('cls', '', 'Барлық сынып')}${classes.map((c) => chip('cls', c, c)).join('')}</div>`}
+      ${theadHtml()}
+      ${schoolChips()}
+      ${me.role === 'class' ? '' : `<div class="svopts">${chip('cls', '', 'Барлық сынып')}${classes.map((c) => chip('cls', c, c)).join('')}</div>`}
       <div class="svopts">${TPER.map((p) => chip('per', p[0], p[1])).join('')}</div>
       ${TF.tab === 'survey' ? surveyReport(classes) : pupilsReport(rows, started, active, avg, perName)}</div>`;
   }
@@ -557,14 +574,14 @@
     return `<div class="tsum"><div class="card"><b>${rows.length}</b><span>оқушы</span></div><div class="card"><b>${started}</b><span>сайтқа кірді</span></div>
         <div class="card"><b>${active}</b><span>сабақ өтті · ${esc(perName)}</span></div><div class="card"><b>${avg}</b><span>бір оқушыға орташа сабақ</span></div></div>
       <div class="twrap"><table class="ttab"><thead><tr><th>№</th>${TCOLS.map((c) => `<th class="srt${TF.sort === c[0] ? ' on' : ''}" data-act="tr-sort" data-k="${c[0]}" title="Сұрыптау">${c[1]}<i>${TF.sort === c[0] ? (TF.dir > 0 ? '▲' : '▼') : '⇅'}</i></th>`).join('')}</tr></thead><tbody>
-      ${rows.map((r, i) => `<tr class="${r.started ? '' : 'off'}"><td>${i + 1}</td><td><b>${esc(r.name)}</b><small>${esc(r.login)}</small></td><td>${esc(r.cls)}</td><td>${r.les}</td><td>${r.prov}</td><td>${r.xp}</td><td>${r.lv}</td><td>${esc(r.ex || '—')}</td><td>${r.started ? tfmt(r.last) : 'кірмеген'}</td></tr>`).join('')}
+      ${rows.map((r, i) => `<tr class="${r.started ? '' : 'off'}"><td>${i + 1}</td><td><b>${esc(r.name)}</b><small>${esc(r.login)}</small></td><td>${esc(r.cls)}${manySchools() && !TF.school ? `<small>${esc(r.school)}</small>` : ''}</td><td>${r.les}</td><td>${r.prov}</td><td>${r.xp}</td><td>${r.lv}</td><td>${esc(r.ex || '—')}</td><td>${r.started ? tfmt(r.last) : 'кірмеген'}</td></tr>`).join('')}
       </tbody></table></div>
       <div class="tfoot"><button class="btn primary" data-act="tr-csv">Excel-ге жүктеу (CSV)</button>
         <p class="note">Сабақ, мақал және ұпай таңдалған кезең бойынша есептеледі. «Кірмеген» — жеке логинмен әлі кірмеген оқушы. Нәтиже оқушы әр сабақты бітірген сайын жаңарады; бетті жаңарту үшін «Жаңарту» батырмасын басыңыз.</p></div>`;
   }
 
   // Сауалнама есебі: әр сұрақтың жауаптары — бір түсті көлденең бағандар (саны мен пайызы жазулы).
-  const svRows = () => (TS || []).filter((r) => (!TF.cls || r.cls === TF.cls) && inPer(dstr(new Date(r.t))));
+  const svRows = () => (TS || []).filter((r) => (!TF.school || String(r.school_id) === TF.school) && (!TF.cls || r.cls === TF.cls) && inPer(dstr(new Date(r.t))));
   function bars(items) { // items: [{label, w, text}]
     return `<div class="bars">${items.map((it) => `<div class="br" title="${esc(it.label)}: ${it.text}"><span class="bl">${esc(it.label)}</span><span class="bt">${it.w > 0 ? `<i style="width:${it.w.toFixed(1)}%"></i>` : ''}</span><span class="bv">${it.text}</span></div>`).join('')}</div>`;
   }
@@ -625,6 +642,123 @@
     document.body.appendChild(a); a.click(); a.remove();
   }
 
+  // ═══════════════ Админ: логиндер мен басқару ═══════════════
+  const ROLE = { admin: 'Бас админ', school: 'Мектеп жауаптысы', class: 'Сынып жетекшісі' };
+  function theadHtml() {
+    const tabs = [['pupils', 'Оқушылар'], ['survey', 'Сауалнама'], ['logins', 'Логиндер']].concat(canManage() ? [['manage', 'Басқару']] : []);
+    return `<header class="thead noprint"><div><small>${esc(ROLE[me.role] || 'Мұғалім')} · ${esc(me.role === 'admin' ? APP_NAME : me.school || APP_NAME)}</small><h2>${esc(me.name)}</h2></div><button class="btn sm" data-act="tr-reload">Жаңарту</button><button class="btn sm" data-act="logout">Шығу</button></header>
+      <div class="ttabs noprint">${tabs.map((t) => `<button type="button" class="${TF.tab === t[0] ? 'on' : ''}" data-act="tr-f" data-k="tab" data-v="${t[0]}">${t[1]}</button>`).join('')}</div>`;
+  }
+  function schoolChips() {
+    if (!manySchools()) return '';
+    const chip = (v, label) => `<button type="button" class="opt sv${TF.school === v ? ' on' : ''}" data-act="tr-school" data-v="${esc(v)}">${esc(label)}</button>`;
+    return `<div class="svopts noprint">${chip('', 'Барлық мектеп')}${schoolList().map((x) => chip(x.id, x.name)).join('')}</div>`;
+  }
+  async function adLoad() {
+    try {
+      AD = await api('rpc/mq_admin_data', { p_token: me.token });
+      if (!AD) { document.body.classList.remove('teacher'); return relogin(); }
+    } catch (e) {
+      AD = { error: /Could not find|404/.test(e.message) ? 'Логиндер беті әлі қосылмаған: Supabase-те 01-mektepter.sql кодын іске қосыңыз.' : 'Серверге қосылу мүмкін болмады.' };
+    }
+    if (TF.tab === 'logins' || TF.tab === 'manage') adminView();
+  }
+  const schoolName = (id) => ((AD && AD.schools) || []).find((x) => String(x.id) === String(id))?.name || '';
+  function adminView() {
+    let body;
+    if (!AD) { body = '<div class="loading">Жүктелуде…</div>'; adLoad(); }
+    else if (AD.error) body = `<p class="err">${esc(AD.error)}</p>`;
+    else body = TF.tab === 'manage' ? manageView() : loginsView();
+    app.innerHTML = `<div class="tview">${theadHtml()}${TF.tab === 'logins' ? schoolChips() : ''}${body}</div>`;
+  }
+  function loginsView() {
+    const inS = (x) => !TF.school || String(x.school_id) === TF.school;
+    const classes = Array.from(new Set(AD.pupils.filter(inS).map((p) => p.cls))).sort();
+    const chip = (v, label) => `<button type="button" class="opt sv${TF.cls === v ? ' on' : ''}" data-act="tr-f" data-k="cls" data-v="${esc(v)}">${esc(label)}</button>`;
+    const pupils = AD.pupils.filter((p) => inS(p) && (!TF.cls || p.cls === TF.cls));
+    const teachers = AD.teachers.filter((t) => (!TF.school || String(t.school_id) === TF.school || t.role === 'admin') && (!TF.cls || t.cls === TF.cls || t.role !== 'class'));
+    const many = manySchools() && !TF.school;
+    const canT = (t) => me.role === 'admin' || (me.role === 'school' && t.role === 'class');
+    const pw = (v) => (v ? `<code>${esc(v)}</code>` : '<span class="muted">белгісіз</span>');
+    const title = (TF.school ? schoolName(TF.school) : me.role === 'admin' ? 'Барлық мектеп' : me.school) + (TF.cls ? ' · ' + TF.cls + ' сынып' : '');
+    return `${me.role === 'class' ? '' : `<div class="svopts noprint">${chip('', 'Барлық сынып')}${classes.map((c) => chip(c, c)).join('')}</div>`}
+      <h2 class="ptitle">«${esc(APP_NAME)}» — логиндер · ${esc(title)}</h2>
+      <h3 class="sec">Мұғалімдер<span>${teachers.length}</span></h3>
+      <div class="twrap"><table class="ttab lg"><thead><tr><th>Аты-жөні</th><th>Рөлі</th>${many ? '<th>Мектеп</th>' : ''}<th>Сынып</th><th>Логин</th><th>Құпия сөз</th><th class="noprint"></th></tr></thead><tbody>
+      ${teachers.map((t) => `<tr><td><b>${esc(t.name)}</b></td><td>${esc(ROLE[t.role] || t.role)}</td>${many ? `<td>${esc(schoolName(t.school_id))}</td>` : ''}<td>${esc(t.cls || '—')}</td><td><code>${esc(t.login)}</code></td><td>${pw(t.pass)}</td>
+        <td class="noprint">${canT(t) ? `<button class="btn sm" data-act="lg-reset" data-kind="teacher" data-login="${esc(t.login)}" title="Жаңа құпия сөз">↻</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <h3 class="sec">Оқушылар<span>${pupils.length}</span></h3>
+      <div class="twrap"><table class="ttab lg"><thead><tr><th>№</th><th>Аты</th>${many ? '<th>Мектеп</th>' : ''}<th>Сынып</th><th>Логин</th><th>Құпия сөз</th><th class="noprint"></th></tr></thead><tbody>
+      ${pupils.map((p, i) => `<tr><td>${i + 1}</td><td><b>${esc(p.name)}</b></td>${many ? `<td>${esc(schoolName(p.school_id))}</td>` : ''}<td>${esc(p.cls)}</td><td><code>${esc(p.login)}</code></td><td>${pw(p.pass)}</td>
+        <td class="noprint nowrap">${canManage() ? `<button class="btn sm" data-act="lg-reset" data-kind="pupil" data-login="${esc(p.login)}" title="Жаңа құпия сөз">↻</button> <button class="btn sm bad" data-act="lg-del" data-login="${esc(p.login)}" data-name="${esc(p.name)}" title="Өшіру">✕</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="tfoot noprint"><button class="btn primary" data-act="lg-print">Басып шығару</button> <button class="btn" data-act="lg-csv">Excel-ге жүктеу (CSV)</button>
+        <p class="note">Логин мен құпия сөзді оқушыға жеке беріңіз. ↻ — жаңа құпия сөз (ескісі жарамай қалады), ✕ — оқушыны прогресімен бірге өшіру.</p></div>`;
+  }
+  function manageView() {
+    const admin = me.role === 'admin';
+    const schools = AD.schools;
+    if (!TF.mgs || !schools.some((x) => String(x.id) === TF.mgs)) TF.mgs = String(admin ? (schools[0] || {}).id || '' : me.school_id);
+    const cls = AD.classes.filter((c) => String(c.school_id) === TF.mgs).map((c) => c.name).sort();
+    const made = MADE ? `<div class="card made"><b>${esc(MADE.title)}</b><small class="noprint">Осы логиндерді қазір жазып алыңыз немесе басып шығарыңыз — олар «Логиндер» қойындысында да сақталады.</small>
+        <div class="twrap"><table class="ttab lg"><thead><tr><th>Аты</th><th>Сынып / рөлі</th><th>Логин</th><th>Құпия сөз</th></tr></thead><tbody>
+        ${MADE.rows.map((r) => `<tr><td><b>${esc(r.full || r.name)}</b></td><td>${esc(r.cls || ROLE[r.role] || '')}</td><td><code>${esc(r.login)}</code></td><td><code>${esc(r.pass)}</code></td></tr>`).join('')}</tbody></table></div>
+        <div class="noprint"><button class="btn sm primary" data-act="lg-print">Басып шығару</button> <button class="btn sm" data-act="mg-clear">Жабу</button></div></div>` : '';
+    const sel = admin ? `<label class="mf">Мектеп<select id="mg-sc">${schools.map((x) => `<option value="${x.id}" ${String(x.id) === TF.mgs ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : `<p class="note">Мектеп: <b>${esc(me.school)}</b></p>`;
+    return `${made}
+      <div class="mgrid noprint">
+      ${admin ? `<div class="card mcard"><h3>🏫 Жаңа мектеп</h3>
+        <label class="mf">Мектеп атауы<input id="ns-name" maxlength="120" placeholder="Мысалы, №5 мектеп-лицей"></label>
+        <label class="mf">Мектеп жауаптысы (аты-жөні, қаласаңыз)<input id="ns-resp" maxlength="80"></label>
+        <button class="btn primary" data-act="mg-school">Мектеп қосу</button></div>` : ''}
+      <div class="card mcard"><h3>📍 Таңдалған мектеп</h3>${sel}
+        ${admin ? `<label class="mf">Атауын өзгерту<input id="rn-name" maxlength="120" value="${esc(schoolName(TF.mgs))}"></label><button class="btn sm" data-act="mg-rename">Атауын сақтау</button>
+        <label class="mf">Мектеп жауаптысын қосу (аты-жөні)<input id="rs-name" maxlength="80"></label><button class="btn sm primary" data-act="mg-resp">Жауапты қосу</button>` : ''}
+        <p class="note">Сыныптар: ${cls.length ? cls.map(esc).join(', ') : 'әлі жоқ'}</p></div>
+      <div class="card mcard"><h3>🏷️ Жаңа сынып</h3>
+        <label class="mf">Сынып<input id="nc-cls" maxlength="20" placeholder="Мысалы, 7А"></label>
+        <label class="mf">Сынып жетекшісі (аты-жөні, қаласаңыз)<input id="nc-teacher" maxlength="80"></label>
+        <button class="btn primary" data-act="mg-class">Сынып қосу</button></div>
+      <div class="card mcard wide2"><h3>👧 Оқушыларды қосу</h3>
+        <label class="mf">Сынып<input id="np-cls" maxlength="20" list="np-list" placeholder="Мысалы, 7А"><datalist id="np-list">${cls.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></label>
+        <label class="mf">Тізім — әр жолда бір оқушы: <b>Тегі Аты</b> (Excel-ден екі бағанды көшіріп қоюға болады)<textarea id="np-list-text" rows="8" placeholder="Жұмабай Ануар&#10;Ақтан Дамир"></textarea></label>
+        <button class="btn primary" data-act="mg-pupils">Оқушыларды қосу</button>
+        <p class="note">Логин аты мен тегінің бірінші әрпінен жасалады (Ануар Жұмабай → anuar.z), құпия сөз — 3 әріп + 3 сан. Бірдей логин болса, соңына сан қосылады.</p></div>
+      </div>`;
+  }
+  // «Тегі Аты» тізімі: таб, нүктелі үтір немесе бос орынмен; басындағы № алынады
+  function parseNames(text) {
+    return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+      let parts = (l.includes('\t') ? l.split('\t') : l.includes(';') ? l.split(';') : l.split(/\s+/)).map((x) => x.trim()).filter(Boolean);
+      if (parts.length > 1 && /^\d+[.)]?$/.test(parts[0])) parts = parts.slice(1);
+      return parts.length === 1 ? { surname: '', name: parts[0] } : { surname: parts[0], name: parts.slice(1).join(' ') };
+    });
+  }
+  async function mgDo(btn, fn, args, after) {
+    btn.disabled = true;
+    try {
+      const r = await api('rpc/' + fn, Object.assign({ p_token: me.token }, args));
+      after(r);
+      AD = null; TR = null;
+      const [tr] = await Promise.all([api('rpc/teacher_report', { p_token: me.token }), adLoad()]);
+      TR = tr || [];
+      adminView();
+    } catch (e) { alert(e.message); btn.disabled = false; }
+  }
+  const madeStaff = (title, st) => { MADE = st ? { title: title, rows: [st] } : null; };
+  function loginsCsv() {
+    const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const inS = (x) => !TF.school || String(x.school_id) === TF.school;
+    const lines = [['Аты', 'Мектеп', 'Сынып / рөлі', 'Логин', 'Құпия сөз'].map(q).join(';')]
+      .concat(AD.teachers.filter((t) => inS(t) || t.role === 'admin').map((t) => [t.name, schoolName(t.school_id), t.cls || ROLE[t.role], t.login, t.pass].map(q).join(';')))
+      .concat(AD.pupils.filter((p) => inS(p) && (!TF.cls || p.cls === TF.cls)).map((p) => [p.name, schoolName(p.school_id), p.cls, p.login, p.pass].map(q).join(';')));
+    const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'maqal-loginder-' + (TF.cls || 'barlygy') + '-' + today() + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
   // ═══════════════ Кіру ═══════════════
   function loginView(msg) {
     document.body.classList.add('playing'); tabsEl.hidden = true;
@@ -641,7 +775,7 @@
   }
   async function login(acc) {
     if (acc.teacher) return teacherStart(acc);
-    me = { login: acc.login, name: acc.name, cls: acc.cls, demo: !!acc.demo, token: acc.token || null }; U = loadUser(me.login);
+    me = { login: acc.login, name: acc.name, cls: acc.cls, demo: !!acc.demo, token: acc.token || null, school_id: acc.school_id || null }; U = loadUser(me.login);
     RANK = null;
     if (!me.demo && ONLINE && !me.token) return relogin(); // ескі нұсқадағы сессия: бір рет қайта кіру керек
     store.set('session', me);
@@ -711,14 +845,53 @@
       toast(s.name + ' — сенікі!'); go('veh');
     },
     logout() { if (confirm('Аккаунттан шығасың ба?')) { if (synced()) push(); store.del('session'); me = null; U = null; RANK = null; TR = null; document.body.classList.remove('teacher'); loginView(); } },
-    'tr-f'(d) { TF[d.k] = d.v; teacherView(); },
+    'tr-f'(d) { TF[d.k] = d.v; if (d.k === 'tab') MADE = null; teacherView(); },
+    'tr-school'(d) { TF.school = d.v; TF.cls = ''; teacherView(); },
+    'lg-print'() { window.print(); },
+    'lg-csv'() { loginsCsv(); },
+    'mg-clear'() { MADE = null; adminView(); },
+    async 'lg-reset'(d, b) {
+      if (!confirm('«' + d.login + '» үшін жаңа құпия сөз жасалсын ба? Ескісі жарамай қалады.')) return;
+      b.disabled = true;
+      try { const r = await api('rpc/mq_reset_pass', { p_token: me.token, p_kind: d.kind, p_login: d.login }); alert(d.login + ' — жаңа құпия сөз: ' + r.pass); AD = null; adminView(); }
+      catch (e) { alert(e.message); b.disabled = false; }
+    },
+    async 'lg-del'(d, b) {
+      if (!confirm('«' + d.name + '» (' + d.login + ') өшірілсін бе? Оның прогресі де өшеді.')) return;
+      b.disabled = true;
+      try { await api('rpc/mq_delete_pupil', { p_token: me.token, p_login: d.login }); AD = null; TR = (TR || []).filter((p) => p.login !== d.login); adminView(); }
+      catch (e) { alert(e.message); b.disabled = false; }
+    },
+    'mg-school'(d, b) {
+      mgDo(b, 'mq_add_school', { p_name: $('#ns-name').value, p_resp: $('#ns-resp').value }, (r) => {
+        TF.mgs = String(r.school_id); madeStaff('Жаңа мектеп: ' + r.name + ' — жауаптысының логині', r.staff);
+        if (!r.staff) toast('Мектеп қосылды');
+      });
+    },
+    'mg-rename'(d, b) { mgDo(b, 'mq_rename_school', { p_school: +TF.mgs, p_name: $('#rn-name').value }, () => toast('Атауы сақталды')); },
+    'mg-resp'(d, b) {
+      mgDo(b, 'mq_add_staff', { p_school: +TF.mgs, p_role: 'school', p_name: $('#rs-name').value, p_cls: null }, (r) => madeStaff('Мектеп жауаптысы: ' + schoolName(TF.mgs), r));
+    },
+    'mg-class'(d, b) {
+      mgDo(b, 'mq_add_class', { p_school: +TF.mgs, p_cls: $('#nc-cls').value, p_teacher: $('#nc-teacher').value }, (r) => {
+        madeStaff(r.cls + ' сынып жетекшісі', r.staff); if (!r.staff) toast(r.cls + ' сыныбы қосылды');
+      });
+    },
+    'mg-pupils'(d, b) {
+      const list = parseNames($('#np-list-text').value);
+      if (!list.length) return alert('Тізім бос: әр жолға «Тегі Аты» жазыңыз.');
+      if (!confirm(list.length + ' оқушы ' + ($('#np-cls').value || '?') + ' сыныбына қосылсын ба?')) return;
+      mgDo(b, 'mq_add_pupils', { p_school: +TF.mgs, p_cls: $('#np-cls').value, p_list: list }, (r) => {
+        MADE = { title: schoolName(TF.mgs) + ' · ' + r.cls + ' сынып — жаңа оқушылар (' + r.pupils.length + ')', rows: r.pupils };
+      });
+    },
     'tr-sort'(d) { // бір басу — сұрыптау, қайта басу — кері рет
       if (TF.sort === d.k) TF.dir = -TF.dir;
       else { TF.sort = d.k; TF.dir = ['name', 'cls'].includes(d.k) ? 1 : -1; }
       teacherView();
     },
     'tr-csv'() { if (TF.tab === 'survey') surveyCsv(); else teacherCsv(); },
-    'tr-reload'() { teacherLoad(); }
+    'tr-reload'() { AD = null; teacherLoad(); }
   };
 
   document.addEventListener('click', (e) => {
@@ -726,6 +899,9 @@
     if (g) return go(g.dataset.go);
     const a = e.target.closest('[data-act]');
     if (a && !a.disabled && ACT[a.dataset.act]) ACT[a.dataset.act](a.dataset, a);
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.id === 'mg-sc') { TF.mgs = e.target.value; adminView(); }
   });
   document.addEventListener('submit', async (e) => {
     if (e.target.id !== 'lform') return;

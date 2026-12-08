@@ -310,3 +310,36 @@ body.teacher #app { max-width: 1100px; }
 .br:hover .bt i { background: var(--navy); }
 .bv { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sqtext { margin: 0; padding-left: 18px; font-size: 14px; display: grid; gap: 4px; }
+
+/* ═══ Админ: логиндер мен басқару ═══ */
+.ttab.lg td:nth-child(n) { text-align: left; }
+.ttab code { font: 600 14px/1.2 ui-monospace, Consolas, monospace; background: var(--sand); padding: 2px 6px; border-radius: 6px; }
+.ttab .muted { color: var(--muted); font-size: 12.5px; }
+.ttab .nowrap { white-space: nowrap; }
+.ttab .btn.sm { padding: 4px 9px; font-size: 13px; box-shadow: 0 2px 0 var(--line); }
+.ttab .btn.sm.bad { box-shadow: 0 2px 0 var(--bad-d); }
+.ttabs { flex-wrap: wrap; }
+.ptitle { display: none; }
+.mgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 6px; }
+.mcard h3 { margin: 0 0 10px; font-size: 16px; color: var(--navy); }
+.mcard .btn { margin-top: 2px; }
+.mcard.wide2 { grid-column: 1 / -1; }
+.mf { display: block; font-weight: 700; font-size: 13.5px; margin-bottom: 10px; }
+.mf input, .mf select, .mf textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 5px; font: inherit; font-weight: 400; padding: 10px 12px; border: 2px solid var(--line); border-radius: 12px; background: #fff; }
+.mf textarea { resize: vertical; font-size: 15px; }
+.mf input:focus, .mf select:focus, .mf textarea:focus { outline: none; border-color: var(--teal); }
+.made { margin: 6px 0 14px; border: 2px solid var(--teal); background: #f1faf8; }
+.made > b { display: block; color: var(--teal-d); font-size: 16px; }
+.made > small { display: block; color: var(--muted); margin: 2px 0 10px; }
+.made .twrap { margin-bottom: 10px; }
+@media print {
+  body { background: #fff; padding: 0; }
+  .noprint, #tabs, .toast { display: none !important; }
+  .ptitle { display: block; font-size: 16px; margin: 0 0 8px; color: #000; }
+  .tview { padding: 0; }
+  .twrap { overflow: visible; border: 0; }
+  .ttab th { position: static; background: #eee; color: #000; }
+  .ttab tr { break-inside: avoid; }
+  .made { border: 0; background: #fff; }
+  .sec { margin: 12px 0 6px; }
+}
